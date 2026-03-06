@@ -2,7 +2,7 @@
 // @name         Boss直聘自动沟通助手
 // @namespace    http://tampermonkey.net/
 // @version      1.0
-// @description  将 Python Playwright 逻辑转换为脚本猫脚本，支持自动筛选经验并沟通
+// @description  批量投递简历的小插件啊
 // @author       Assistant
 // @match        *://www.zhipin.com/web/geek/jobs*
 // @grant        GM_addStyle
@@ -17,11 +17,11 @@
     const getFormattedTime = () => {
         const now = new Date();
         return now.getFullYear() + '-' + 
-               String(now.getMonth() + 1).padStart(2, '0') + '-' + 
-               String(now.getDate()).padStart(2, '0') + '_' + 
-               String(now.getHours()).padStart(2, '0') + '-' + 
-               String(now.getMinutes()).padStart(2, '0') + '-' + 
-               String(now.getSeconds()).padStart(2, '0');
+                String(now.getMonth() + 1).padStart(2, '0') + '-' + 
+                String(now.getDate()).padStart(2, '0') + '_' + 
+                String(now.getHours()).padStart(2, '0') + '-' + 
+                String(now.getMinutes()).padStart(2, '0') + '-' + 
+                String(now.getSeconds()).padStart(2, '0');
     };
 
     let isRunning = false;
@@ -490,7 +490,7 @@
                                          card.querySelector('.company-info a span')?.innerText ||
                                          card.querySelector('.company-info a')?.innerText ||
                                          card.querySelector('div:nth-of-type(2) > a > span')?.innerText) || '未知公司';
-                    const jobTitle = (card.querySelector('.job-name')?.innerText || 
+                    const jobName = (card.querySelector('.job-name')?.innerText || 
                                       card.querySelector('.job-title')?.innerText) || '未知职位';
                     const jobWorkExperience = card.querySelector('.job-info .tag-list li')?.innerText || 
                                    card.querySelector('.tag-list li')?.innerText ||
@@ -507,17 +507,17 @@
                     }
 
                     if (isFiltered) {
-                        await updateCompanyInfo(companyName, jobTitle, jobWorkExperience, '已屏蔽');
+                        await updateCompanyInfo(companyName, jobName, jobWorkExperience, '已屏蔽');
                         continue;
                     }
 
                     const allowedExps = Array.from(expFilterList.querySelectorAll('input:checked')).map(i => i.value);
                     if (allowedExps.length > 0 && !allowedExps.includes(jobWorkExperience)) {
-                        await updateCompanyInfo(companyName, jobTitle, jobWorkExperience, '跳过 (经验不符)');
+                        await updateCompanyInfo(companyName, jobName, jobWorkExperience, '跳过 (经验不符)');
                         continue;
                     }
 
-                    await updateCompanyInfo(companyName, jobTitle, jobWorkExperience, '处理中...');
+                    await updateCompanyInfo(companyName, jobName, jobWorkExperience, '处理中...');
                     updateStatus(`正在处理第 ${i + 1}/${jobCards.length} 个`);
 
                     try {
@@ -541,15 +541,15 @@
 
                             const blockDialog = document.querySelector('.chat-block-dialog');
                             if (blockDialog && blockDialog.innerText.includes('今日沟通人数已达上限')) {
-                                GM_notification({ title: 'Boss助手', text: '今日沟通人数已达上限，停止运行' });
-                                await updateCompanyInfo(companyName, jobTitle, jobWorkExperience, '沟通上限', jobDetailInfo);
+                                GM_notification({ title: 'OopsBoss助手', text: '今日沟通人数已达上限，停止运行' });
+                                await updateCompanyInfo(companyName, jobName, jobWorkExperience, '沟通上限', jobDetailInfo);
                                 stopAutomation();
                                 break;
                             }
-                            await updateCompanyInfo(companyName, jobTitle, jobWorkExperience, '已发送', jobDetailInfo);
+                            await updateCompanyInfo(companyName, jobName, jobWorkExperience, '已发送', jobDetailInfo);
                             processedCount++;
                         } else {
-                            await updateCompanyInfo(companyName, jobTitle, jobWorkExperience, '跳过 (已沟通)', jobDetailInfo);
+                            await updateCompanyInfo(companyName, jobName, jobWorkExperience, '跳过 (已沟通)', jobDetailInfo);
                         }
                     } catch (err) {
                         console.error('处理卡片出错:', err);

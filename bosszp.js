@@ -9,6 +9,8 @@
 // @grant        GM_notification
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_listValues
+// @grant        GM_deleteValue
 // ==/UserScript==
 
 (function() {
@@ -43,11 +45,11 @@
             }
         },
 
-        async addLog(company, jobName, workExperience, status, jobDetail = '-') {
+        async addLog(company, jobName, workExperience, status, jobDetail = '-', jobUrl = '') {
             try {
                 const logs = await this.get('boss_logs', []);
                 const recordTime = getFormattedTime();
-                const newLog = { company, jobName, workExperience, status, recordTime, jobDetail, id: Date.now() };
+                const newLog = { company, jobName, workExperience, status, recordTime, jobDetail, jobUrl, id: Date.now() };
                 logs.unshift(newLog);
                 // 限制存储 1000 条日志
                 if (logs.length > 1000) logs.pop();
@@ -69,6 +71,35 @@
             try {
                 await this.set('boss_logs', []);
             } catch (e) { console.error('清空日志失败:', e); }
+        },
+
+        async getAllData() {
+            try {
+                const keys = GM_listValues();
+                const allData = {};
+                for (const key of keys) {
+                    if (key.startsWith('boss_')) {
+                        allData[key] = await this.get(key);
+                    }
+                }
+                return allData;
+            } catch (e) {
+                console.error('获取所有数据失败:', e);
+                return {};
+            }
+        },
+
+        async clearAllData() {
+            try {
+                const keys = GM_listValues();
+                for (const key of keys) {
+                    if (key.startsWith('boss_')) {
+                        GM_deleteValue(key);
+                    }
+                }
+            } catch (e) {
+                console.error('清空所有数据失败:', e);
+            }
         }
     };
 
@@ -261,11 +292,18 @@
             <div class="panel-content">
                 <button id="start-btn" class="boss-btn">开始自动沟通</button>
                 <button id="stop-btn" class="boss-btn" style="display:none;">停止运行</button>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                    <button id="download-btn" class="boss-btn">导出日志 (JSON)</button>
-                    <button id="clear-btn" class="boss-btn">清空工作日志</button>
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;">
+                    <button id="download-btn" class="boss-btn">导出 JSON</button>
+                    <button id="excel-btn" class="boss-btn" style="background: #52c41a; color: white;">导出 Excel</button>
+                    <button id="clear-btn" class="boss-btn">清空</button>
                 </div>
                 <div id="filter-container">
+                    <div class="filter-section">
+                        <div class="info-label">运行模式:</div>
+                        <div class="exp-filter-list">
+                            <label class="exp-item" style="width: 100%;"><input type="checkbox" id="collect-only-chk">只采集信息 (不投递/不沟通)</label>
+                        </div>
+                    </div>
                     <div class="filter-section">
                         <div class="info-label">屏蔽公司关键词 (逗号分隔):</div>
                         <input type="text" id="filter-input" placeholder="例如: 某某公司,外包">
@@ -313,6 +351,7 @@
         const startBtn = document.getElementById('start-btn');
         const stopBtn = document.getElementById('stop-btn');
         const downloadBtn = document.getElementById('download-btn');
+        const excelBtn = document.getElementById('excel-btn');
         const clearBtn = document.getElementById('clear-btn');
         const statusInfo = document.getElementById('status-info');
         const curCompany = document.getElementById('cur-company');
@@ -372,6 +411,12 @@
         });
 
         // 加载保存的屏蔽词
+        const collectOnlyChk = document.getElementById('collect-only-chk');
+        collectOnlyChk.checked = await DB.get('boss_collect_only', false);
+        collectOnlyChk.addEventListener('change', async () => {
+            await DB.set('boss_collect_only', collectOnlyChk.checked);
+        });
+
         filterInput.value = await DB.get('boss_filter_keywords', '');
         filterInput.addEventListener('change', async () => {
             await DB.set('boss_filter_keywords', filterInput.value);
@@ -417,14 +462,14 @@
             statusInfo.innerText = `状态: ${msg} | 已处理: ${processedCount}`;
         };
 
-        const updateCompanyInfo = async (company, jobName, workExperience = '-', status = '-', jobDetail = '-') => {
+        const updateCompanyInfo = async (company, jobName, workExperience = '-', status = '-', jobDetail = '-', jobUrl = '') => {
             curCompany.innerText = company || '-';
             curJob.innerText = jobName || '-';
             curExp.innerText = workExperience || '-';
             deliveryStatus.innerText = status;
             if (status === '已屏蔽') deliveryStatus.style.color = '#ff4d4f';
-            else if (status === '已发送') deliveryStatus.style.color = '#00d7c6';
-            else if (status === '跳过') deliveryStatus.style.color = '#faad14';
+            else if (status === '已发送' || status === '已采集') deliveryStatus.style.color = '#00d7c6';
+            else if (status.includes('跳过')) deliveryStatus.style.color = '#faad14';
             else deliveryStatus.style.color = '#333';
             
             // 日志保存规则筛选
@@ -433,34 +478,39 @@
             const isLogFiltered = document.getElementById('log-filtered-chk').checked;
 
             let shouldLog = false;
-            if (status === '已发送' && isLogSent) shouldLog = true;
+            if ((status === '已发送' || status === '已采集') && isLogSent) shouldLog = true;
             else if (status.includes('跳过') && isLogSkip) shouldLog = true;
             else if (status === '已屏蔽' && isLogFiltered) shouldLog = true;
             else if (status === '沟通上限') shouldLog = true; // 沟通上限强制记录
 
             if (shouldLog) {
-                await addLog(company, jobName, workExperience, status, jobDetail);
+                await addLog(company, jobName, workExperience, status, jobDetail, jobUrl);
             }
         };
 
-        const addLog = async (company, jobName, workExperience, status, jobDetail = '-') => {
+        const addLog = async (company, jobName, workExperience, status, jobDetail = '-', jobUrl = '') => {
             const recordTime = getFormattedTime();
-            await DB.addLog(company, jobName, workExperience, status, jobDetail);
-            renderLogItem(company, jobName, workExperience, status, recordTime, jobDetail);
+            await DB.addLog(company, jobName, workExperience, status, jobDetail, jobUrl);
+            renderLogItem(company, jobName, workExperience, status, recordTime, jobDetail, jobUrl);
         };
 
-        function renderLogItem(company, jobName, workExperience, status, recordTime, jobDetail = '-') {
+        function renderLogItem(company, jobName, workExperience, status, recordTime, jobDetail = '-', jobUrl = '') {
             const item = document.createElement('div');
             item.className = 'log-item';
-            if (status === '已投递' || status === '已发送') item.classList.add('log-success');
+            if (status === '已投递' || status === '已发送' || status === '已采集') item.classList.add('log-success');
             else if (status.includes('跳过') || status === '已沟通') item.classList.add('log-skip');
             else if (status === '已屏蔽') item.classList.add('log-filter');
             
+            let jobNameHtml = jobName;
+            if (jobUrl) {
+                jobNameHtml = `<a href="${jobUrl}" target="_blank" style="text-decoration:none; color:inherit;">${jobName}</a>`;
+            }
+
             item.innerHTML = `
                 <div class="log-time">${recordTime}</div>
                 <div class="log-main" title="${company} - ${jobName} (${jobDetail})">
                     <span class="log-company">${company}</span>
-                    <span class="log-jobName">- ${jobName}</span>
+                    <span class="log-jobName">- ${jobNameHtml}</span>
                 </div>
                 <div class="log-workExperience">${workExperience}</div>
                 <div class="log-status">${status}</div>
@@ -475,6 +525,10 @@
 
         async function runAutomation() {
             const processedCardIds = new Set();
+            // 加载已处理的 URL
+            const allLogs = await DB.get('boss_logs', []);
+            const processedJobUrls = new Set(allLogs.map(l => l.jobUrl).filter(u => u));
+
             while (isRunning) {
                 const jobCards = document.querySelectorAll('.job-card-box');
                 let newCardsFound = false;
@@ -512,9 +566,20 @@
                     }
 
                     const allowedExps = Array.from(expFilterList.querySelectorAll('input:checked')).map(i => i.value);
-                    if (allowedExps.length > 0 && !allowedExps.includes(jobWorkExperience)) {
-                        await updateCompanyInfo(companyName, jobName, jobWorkExperience, '跳过 (经验不符)');
-                        continue;
+                    const knownExpTags = ["在校/应届", "1年以内", "1-3年", "3-5年", "5-10年", "经验不限"];
+                    
+                    if (allowedExps.length > 0) {
+                        let isMatch = false;
+                        if (allowedExps.includes(jobWorkExperience)) {
+                            isMatch = true;
+                        } else if (allowedExps.includes('其他') && !knownExpTags.includes(jobWorkExperience)) {
+                            isMatch = true;
+                        }
+
+                        if (!isMatch) {
+                            await updateCompanyInfo(companyName, jobName, jobWorkExperience, '跳过 (经验不符)');
+                            continue;
+                        }
                     }
 
                     await updateCompanyInfo(companyName, jobName, jobWorkExperience, '处理中...');
@@ -525,6 +590,20 @@
                         card.click();
                         await sleep(2000);
 
+                        // 1. 提取 URL
+                        let jobUrl = '';
+                        try {
+                            const jobUrlEl = document.querySelector('div#wrap > div:nth-of-type(2) > div:nth-of-type(3) > div > div > div > ul > div:nth-of-type(2) > div > li > div > div > a');
+                            if (jobUrlEl) jobUrl = jobUrlEl.href;
+                        } catch (e) { console.error('提取 Job URL 失败:', e); }
+
+                        // 2. 判重 (已移除: 不再跳过已采集)
+                        // if (jobUrl && processedJobUrls.has(jobUrl)) {
+                        //      await updateCompanyInfo(companyName, jobName, jobWorkExperience, '跳过 (已采集)', '-', jobUrl);
+                        //      continue;
+                        // }
+                        if (jobUrl) processedJobUrls.add(jobUrl);
+
                         // 提取用户指定的新内容
                         let jobDetailInfo = '-';
                         try {
@@ -532,24 +611,40 @@
                             if (jobDetailEl) jobDetailInfo = jobDetailEl.innerText.trim();
                         } catch (e) { console.error('提取额外信息失败:', e); }
 
-                        const chatBtn = document.querySelector('.job-detail-box .op-btn-chat');
-                        if (chatBtn && chatBtn.innerText.includes('立即沟通')) {
-                            chatBtn.click();
-                            await sleep(2000);
-                            const cancelBtn = document.querySelector('.greet-boss-dialog .cancel-btn');
-                            if (cancelBtn) { cancelBtn.click(); await sleep(1000); }
-
-                            const blockDialog = document.querySelector('.chat-block-dialog');
-                            if (blockDialog && blockDialog.innerText.includes('今日沟通人数已达上限')) {
-                                GM_notification({ title: 'OopsBoss助手', text: '今日沟通人数已达上限，停止运行' });
-                                await updateCompanyInfo(companyName, jobName, jobWorkExperience, '沟通上限', jobDetailInfo);
-                                stopAutomation();
-                                break;
-                            }
-                            await updateCompanyInfo(companyName, jobName, jobWorkExperience, '已发送', jobDetailInfo);
+                        const collectOnly = document.getElementById('collect-only-chk').checked;
+                        
+                        if (collectOnly) {
+                            await updateCompanyInfo(companyName, jobName, jobWorkExperience, '已采集', jobDetailInfo, jobUrl);
                             processedCount++;
                         } else {
-                            await updateCompanyInfo(companyName, jobName, jobWorkExperience, '跳过 (已沟通)', jobDetailInfo);
+                            // 如果未勾选“只采集信息”，则点击指定的按钮
+                            try {
+                                const customBtn = document.querySelector('div#wrap > div:nth-of-type(2) > div:nth-of-type(3) > div > div > div:nth-of-type(2) > div > div > div:nth-of-type(2) > a:nth-of-type(2)');
+                                if (customBtn) {
+                                    customBtn.click();
+                                    await sleep(1500);
+                                }
+                            } catch (e) { console.error('点击指定按钮失败:', e); }
+
+                            const chatBtn = document.querySelector('.job-detail-box .op-btn-chat');
+                            if (chatBtn && chatBtn.innerText.includes('立即沟通')) {
+                                chatBtn.click();
+                                await sleep(2000);
+                                const cancelBtn = document.querySelector('.greet-boss-dialog .cancel-btn');
+                                if (cancelBtn) { cancelBtn.click(); await sleep(1000); }
+    
+                                const blockDialog = document.querySelector('.chat-block-dialog');
+                                if (blockDialog && blockDialog.innerText.includes('今日沟通人数已达上限')) {
+                                    GM_notification({ title: 'OopsBoss助手', text: '今日沟通人数已达上限，停止运行' });
+                                    await updateCompanyInfo(companyName, jobName, jobWorkExperience, '沟通上限', jobDetailInfo, jobUrl);
+                                    stopAutomation();
+                                    break;
+                                }
+                                await updateCompanyInfo(companyName, jobName, jobWorkExperience, '已发送', jobDetailInfo, jobUrl);
+                                processedCount++;
+                            } else {
+                                await updateCompanyInfo(companyName, jobName, jobWorkExperience, '跳过 (已沟通)', jobDetailInfo, jobUrl);
+                            }
                         }
                     } catch (err) {
                         console.error('处理卡片出错:', err);
@@ -602,38 +697,83 @@
 
         downloadBtn.addEventListener('click', async () => {
             try {
-                const logs = await DB.getLogs(10000); // 获取最近10000条日志
+                const logs = await DB.get('boss_logs', []);
                 if (!logs || logs.length === 0) {
-                    alert('当前没有沟通记录可导出');
+                    alert('当前没有采集记录可导出');
                     return;
                 }
                 
-                const content = JSON.stringify(logs, null, 4); // 使用 4 空格缩进美化 JSON
-                
+                const content = JSON.stringify(logs, null, 4);
                 const timestamp = getFormattedTime();
                 
                 const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `boss_helper_logs_${timestamp}.json`;
+                a.download = `boss_jobs_${timestamp}.json`;
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
                 URL.revokeObjectURL(url);
                 
-                GM_notification({ title: '导出成功', text: `成功导出 ${logs.length} 条记录` });
+                GM_notification({ title: '导出成功', text: `成功导出 ${logs.length} 条职位数据 (JSON)` });
             } catch (e) {
-                console.error('导出日志失败:', e);
-                alert('导出日志失败，请查看控制台。');
+                console.error('导出 JSON 失败:', e);
+                alert('导出失败，请查看控制台。');
+            }
+        });
+
+        excelBtn.addEventListener('click', async () => {
+            try {
+                const logs = await DB.get('boss_logs', []);
+                if (!logs || logs.length === 0) {
+                    alert('当前没有采集记录可导出');
+                    return;
+                }
+                
+                // CSV 转换逻辑 (带 BOM 支持 Excel)
+                let csvContent = '\uFEFF'; 
+                const headers = ["公司", "职位", "经验要求", "状态", "采集时间", "职位详情", "链接"];
+                csvContent += headers.join(",") + "\r\n";
+                
+                logs.forEach(item => {
+                    const row = [
+                        item.company || '-',
+                        item.jobName || '-',
+                        item.workExperience || '-',
+                        item.status || '-',
+                        item.recordTime || '-',
+                        `"${(item.jobDetail || '-').replace(/"/g, '""')}"`,
+                        item.jobUrl || '-'
+                    ];
+                    csvContent += row.join(",") + "\r\n";
+                });
+
+                const timestamp = getFormattedTime();
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `boss_jobs_${timestamp}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                
+                GM_notification({ title: '导出成功', text: `成功导出 ${logs.length} 条职位数据 (Excel/CSV)` });
+            } catch (e) {
+                console.error('导出 Excel 失败:', e);
+                alert('导出失败，请查看控制台。');
             }
         });
 
         clearBtn.addEventListener('click', async () => {
-            if (confirm('确定要清空所有工作日志吗？此操作不可恢复。')) {
-                await DB.clearLogs();
-                logList.innerHTML = '';
-                GM_notification({ title: '清理成功', text: '工作日志已全部清空' });
+            if (confirm('确定要清除插件的所有内容（包括日志、配置、屏蔽词等）吗？此操作不可恢复，页面将刷新。')) {
+                await DB.clearAllData();
+                GM_notification({ title: '清理成功', text: '所有数据已清空，正在刷新页面...' });
+                setTimeout(() => {
+                    location.reload();
+                }, 1500);
             }
         });
     }
